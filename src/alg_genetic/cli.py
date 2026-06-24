@@ -8,11 +8,11 @@ from pathlib import Path
 from alg_genetic.ga import run_genetic_algorithm
 from alg_genetic.io import config_from_args, read_cities_csv, save_run_artifacts
 from alg_genetic.plotting import write_folium_route_map, write_plots
-from alg_genetic.tsp import generate_random_cities
+from alg_genetic.tsp import sample_cities
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_CITIES_PATH = PROJECT_ROOT / "data" / "brazil_cities_35.csv"
-MIN_CITY_COUNT = 35
+DEFAULT_CITIES_PATH = PROJECT_ROOT / "data" / "brazil_cities.csv"
+MIN_CITY_COUNT = 75
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -24,14 +24,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     run_parser = subparsers.add_parser("run", help="Executa um experimento de TSP.")
     run_parser.add_argument("--input", type=Path, help="CSV com colunas id, name, x e y.")
-    run_parser.add_argument("--random-cities", action="store_true", help="Usa cidades aleatorias em vez do CSV padrao.")
-    run_parser.add_argument("--cities", type=int, default=MIN_CITY_COUNT, help="Quantidade de cidades aleatorias.")
+    run_parser.add_argument(
+        "--random-cities",
+        action="store_true",
+        help="Sorteia cidades reais do CSV padrao.",
+    )
+    run_parser.add_argument("--cities", type=int, default=MIN_CITY_COUNT, help="Quantidade de cidades sorteadas.")
     run_parser.add_argument("--population-size", type=int, default=80)
     run_parser.add_argument(
         "--population-limit",
         type=int,
-        help="Quantidade maxima de candidatos antes do corte aleatorio para population-size.",
+        help="Limite de individuos; por padrao usa duas vezes population-size.",
     )
+    run_parser.add_argument("--survivor-batches", type=int, default=8)
     run_parser.add_argument("--generations", type=int, default=250)
     run_parser.add_argument(
         "--early-stop-rounds",
@@ -39,8 +44,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Para antes de --generations se o melhor global nao melhorar por essa quantidade de geracoes.",
     )
     run_parser.add_argument("--mutation-rate", type=float, default=0.05)
-    run_parser.add_argument("--tournament-size", type=int, default=3)
-    run_parser.add_argument("--elite-size", type=int, default=1)
     run_parser.add_argument("--distance-metric", choices=["euclidean", "haversine"], default="haversine")
     run_parser.add_argument("--seed", type=int)
     run_parser.add_argument("--output-dir", type=Path, default=Path("results"))
@@ -57,7 +60,8 @@ def run_command(args: argparse.Namespace) -> int:
     if args.input:
         cities = read_cities_csv(args.input)
     elif args.random_cities:
-        cities = generate_random_cities(args.cities, rng)
+        available_cities = read_cities_csv(DEFAULT_CITIES_PATH)
+        cities = sample_cities(available_cities, args.cities, rng)
     else:
         cities = read_cities_csv(DEFAULT_CITIES_PATH)
 

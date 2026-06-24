@@ -2,100 +2,130 @@
 
 ## Metodologia usada
 
-Este projeto aplica um Algoritmo Genetico ao Problema do Caixeiro Viajante (TSP). Cada individuo da populacao representa uma rota completa: uma permutacao dos indices das cidades. A qualidade de uma rota e medida pela distancia total do percurso fechado, ou seja, a rota passa por todas as cidades e retorna ao ponto inicial.
+Este projeto aplica um Algoritmo Genetico ao Problema do Caixeiro Viajante (TSP). Cada individuo e uma permutacao dos indices das cidades. Portanto, cada cromossomo representa uma rota que visita todas as cidades exatamente uma vez.
 
-O experimento comeca criando uma populacao inicial aleatoria com `--population-size` individuos. Em cada geracao, o algoritmo calcula a distancia de todas as rotas, registra as metricas no `history.csv` e guarda separadamente a melhor rota global ja encontrada.
+A aptidao e avaliada pela distancia total do ciclo fechado. Quanto menor a distancia, melhor o individuo. O calculo inclui o retorno da ultima cidade para a primeira.
 
-Para formar candidatos da proxima populacao, o algoritmo usa:
+O processo usa as seguintes etapas:
 
-- Elitismo: copia os `--elite-size` melhores individuos da geracao atual para os candidatos.
-- Selecao por torneio: escolhe alguns individuos aleatorios, definidos por `--tournament-size`, e usa o melhor entre eles como pai.
-- Cruzamento ordenado: combina dois pais preservando uma rota valida, sem repetir cidades e sem perder cidades.
-- Mutacao por troca: opcionalmente troca duas cidades de lugar em um filho.
+1. Cria uma populacao inicial aleatoria com `--population-size` individuos.
+2. Avalia a distancia de todas as rotas.
+3. Embaralha os individuos e forma casais.
+4. Cada casal produz dois filhos por Ordered Crossover.
+5. Cada filho pode sofrer mutacao de forma independente.
+6. Pais e filhos permanecem juntos, aumentando a populacao.
+7. Quando o limite e ultrapassado, aplica o corte por batches.
+8. Repete o ciclo ate o limite de geracoes ou a parada por estagnacao.
 
-Depois disso, a populacao da proxima geracao e avaliada e o processo continua ate chegar em `--generations`.
+## Crescimento da populacao
+
+`--population-size` define somente o tamanho inicial. Cada primeiro individuo e criado de forma aleatoria: o algoritmo comeca com a lista de todas as cidades e embaralha sua ordem, produzindo uma permutacao valida. O processo e repetido ate completar a populacao inicial. Nenhum individuo inicial e escolhido por aptidao, porque as distancias ainda serao avaliadas depois da criacao. Quando `--seed` e informado, a mesma sequencia de sorteios e rotas iniciais pode ser reproduzida.
+
+O limite e definido por `--population-limit`. Quando esse argumento nao e informado, o limite efetivo e duas vezes a populacao inicial.
+
+Com a configuracao padrao:
+
+```text
+Geracao 0: 80 individuos
+Geracao 1: 80 pais + 80 filhos = 160
+Geracao 2: 160 pais + 160 filhos = 320, depois corte para 160
+Geracao 3: 160 pais + 160 filhos = 320, depois corte para 160
+```
+
+Todos os individuos participam da formacao de casais. Para uma populacao par, a quantidade de casais e `population_size / 2`. Para uma populacao impar, o ultimo individuo recebe outro parceiro sorteado.
+
+## Cruzamento e descendentes
+
+Cada casal gera exatamente dois filhos:
+
+- O primeiro usa o pai A como base e o pai B como complemento.
+- O segundo usa o pai B como base e o pai A como complemento.
+
+O Ordered Crossover preserva uma parte da ordem de um pai e completa a rota com as cidades do outro, sem repetir ou remover cidades.
 
 ## O que faz `--mutation-rate`
 
-O `--mutation-rate` controla a probabilidade de um filho sofrer mutacao depois do cruzamento.
+`--mutation-rate` e a probabilidade independente de cada filho sofrer mutacao depois do cruzamento.
 
-Neste projeto, a mutacao usada e `swap_mutation`: se a mutacao acontecer, duas posicoes da rota do filho sao sorteadas e trocadas de lugar. Isso mantem a rota valida, porque nenhuma cidade e criada ou removida; apenas muda a ordem de visita.
-
-Exemplos:
+A mutacao usada e `swap_mutation`: duas posicoes da rota sao sorteadas e trocadas. A rota continua valida porque nenhuma cidade e criada ou removida.
 
 - `--mutation-rate 0`: nenhum filho sofre mutacao.
-- `--mutation-rate 0.05`: cada filho tem 5% de chance de trocar duas cidades.
-- `--mutation-rate 1`: todo filho sofre uma troca de duas cidades.
+- `--mutation-rate 0.05`: cada filho tem 5% de probabilidade de sofrer uma troca.
+- `--mutation-rate 1`: todos os filhos sofrem uma troca.
 
-Uma taxa maior aumenta a exploracao, porque cria mais variacao entre os filhos. Se for alta demais, pode dificultar a estabilizacao da busca, pois muitos filhos ficam distantes da estrutura dos pais. Uma taxa menor preserva mais os padroes que ja estavam funcionando, mas pode reduzir a diversidade e fazer a busca travar em solucoes locais.
+Uma taxa baixa preserva mais estruturas herdadas. Uma taxa maior aumenta a exploracao, mas pode destruir estruturas boas se for excessiva.
 
-## Quantos filhos cada cruzamento deixa
+## Corte por batches
 
-Cada cruzamento entre dois pais gera exatamente 1 filho candidato.
+Quando pais e filhos ultrapassam o limite, todos os candidatos sao embaralhados e divididos em grupos balanceados. A quantidade padrao e oito e pode ser alterada com `--survivor-batches`.
 
-Na formacao da proxima populacao, o algoritmo primeiro copia `--elite-size` individuos. Depois ele faz cruzamentos, um por vez, ate completar o limite de candidatos.
+Cada batch recebe uma cota proporcional de sobreviventes:
 
-Se `--population-limit` nao for informado, o limite efetivo e `--population-size`. Nesse caso, a quantidade de filhos candidatos por geracao e:
+1. O individuo de menor distancia do batch e protegido.
+2. As vagas restantes do batch sao preenchidas aleatoriamente.
+3. A soma das cotas e exatamente igual ao limite da populacao.
 
-```text
-population_size - elite_size
-```
+Esse mecanismo usa elitismo local controlado. Ele nao seleciona somente os melhores individuos globais. Assim, preserva uma boa solucao de cada grupo e ainda permite que individuos variados sobrevivam.
 
-Se `--population-limit` for informado, a quantidade de filhos candidatos antes do corte passa a ser:
+Elitismo nao e necessariamente um erro. Preservar poucos individuos bons pode impedir a perda da melhor solucao. O risco aparece quando a pressao seletiva e alta demais, pois a populacao pode perder diversidade e convergir prematuramente. A divisao em grupos reduz a velocidade com que um unico individuo domina toda a populacao.
 
-```text
-population_limit - elite_size
-```
+Referencias relacionadas:
 
-Por exemplo, com `--population-size 120`, `--population-limit 180` e `--elite-size 1`, cada geracao cria 179 filhos candidatos. Em seguida, o corte aleatorio remove 60 candidatos para voltar para 120 individuos.
-
-## Limite e corte aleatorio da populacao
-
-O argumento `--population-limit` define o tamanho maximo da populacao candidata antes do corte. Quando a geracao cria candidatos ate esse limite, o algoritmo faz um corte aleatorio para reduzir a populacao de volta para `--population-size`.
-
-Esse corte e aleatorio sobre os candidatos da proxima geracao. Portanto, qualquer candidato pode sair no corte, inclusive um filho bom ou ate um individuo copiado pelo elitismo. A melhor rota global continua sendo guardada separadamente, entao o resumo final ainda preserva a melhor solucao encontrada durante toda a execucao.
-
-O `history.csv` registra:
-
-- `population_size`: tamanho da populacao depois do corte.
-- `pre_cut_population_size`: tamanho da populacao candidata antes do corte.
-- `cut_count`: quantidade de individuos removidos pelo corte.
-- `population_round`: contador acumulado de novas populacoes geradas.
+- [Beneficios da diversidade populacional](https://arxiv.org/abs/1801.10087)
+- [Restricted Tournament Selection](https://arxiv.org/abs/2201.06485)
+- [Equilibrio entre diversidade e qualidade](https://arxiv.org/abs/1702.03594)
 
 ## Diversidade genetica
 
-A diversidade genetica mede o quanto as rotas da populacao sao diferentes entre si. Neste projeto, ela e calculada pela diferenca media de posicoes entre pares de rotas, normalizada entre 0 e 1.
+A diversidade e calculada comparando as arestas das rotas. Duas rotas que usam as mesmas ligacoes entre cidades possuem diversidade zero, mesmo que tenham pontos iniciais diferentes ou sentidos inversos.
 
-Uma diversidade proxima de 1 indica que as rotas ainda estao bem diferentes. Uma diversidade proxima de 0 indica que a populacao ficou muito parecida. Essa metrica ajuda a identificar convergencia prematura, que acontece quando a populacao perde variedade antes de encontrar uma boa solucao.
+Isso e adequado ao TSP simetrico porque as rotas abaixo representam o mesmo ciclo:
 
-O `history.csv` registra:
+```text
+0 -> 1 -> 2 -> 3 -> 0
+2 -> 3 -> 0 -> 1 -> 2
+3 -> 2 -> 1 -> 0 -> 3
+```
 
-- `diversity`: diversidade media da populacao.
-- `unique_routes`: quantidade de rotas unicas naquela geracao.
+`diversity` varia entre 0 e 1. `unique_routes` tambem considera rotacoes e inversoes como a mesma rota.
 
-O grafico `diversity.png` mostra essas duas informacoes ao longo das geracoes.
+## Estagnacao
 
-## Estagnacao e parada antecipada
-
-A estagnacao conta quantas geracoes consecutivas passaram sem melhorar o melhor global. Quando uma geracao encontra uma rota melhor que todas as anteriores, `stagnation_count` volta para 0. Quando nao melhora, esse contador aumenta.
-
-O argumento `--early-stop-rounds` permite parar a execucao antes de `--generations` se o melhor global ficar parado por muitas geracoes:
+`stagnation_count` registra quantas geracoes consecutivas passaram sem melhorar o melhor global. `--early-stop-rounds` encerra a execucao quando esse contador chega ao valor configurado.
 
 ```powershell
 python -m alg_genetic.cli run --seed 42 --early-stop-rounds 50
 ```
 
-Nesse exemplo, se o melhor global nao melhorar por 50 geracoes consecutivas, o experimento encerra. A geracao final ainda fica registrada no `history.csv`, entao e possivel auditar exatamente quando a parada aconteceu.
+## Auditoria dos artefatos
 
-O grafico `stagnation.png` mostra a evolucao de `stagnation_count`.
+O `history.csv` registra:
 
-## Grafico de individuos por rodada
+- `parent_count`: pais usados na rodada.
+- `couple_count`: casais formados.
+- `child_count`: filhos gerados.
+- `pre_cut_population_size`: total de pais e filhos antes do corte.
+- `population_size`: total depois do corte.
+- `survivor_batches`: grupos usados no corte.
+- `protected_count`: campeoes locais protegidos.
+- `cut_count`: individuos removidos.
+- Metricas de distancia, diversidade e estagnacao.
 
-O arquivo `population_rounds.png` mostra o total de individuos em cada rodada de nova populacao.
+O `best_route_steps.csv` registra cada deslocamento, incluindo origem, destino, distancia do passo e distancia acumulada. O ultimo passo retorna ao ponto inicial.
 
-A geracao 0 representa a populacao inicial, entao `population_round` comeca em 0. A cada nova geracao formada, esse contador aumenta em 1. Para cada rodada, o grafico mostra duas linhas:
+Os graficos `best_route.png` e `best_route_sequence.png` possuem objetivos diferentes. O primeiro identifica as cidades pelos IDs. O segundo mostra a ordem de visita, as setas dos passos, o inicio e o retorno que fecha o ciclo.
 
-- `Individuos antes do corte`: total de candidatos gerados naquela rodada.
-- `Individuos depois do corte`: total que permanece depois do corte aleatorio.
+## Conceitos que podem entrar depois
 
-Quando `--population-limit` nao e usado, as duas linhas ficam sobrepostas, porque o total antes e depois do corte e igual a `--population-size`. Quando `--population-limit` e maior que `--population-size`, a diferenca entre as linhas representa a quantidade removida pelo corte aleatorio naquela rodada.
+O projeto ainda pode ser ampliado com:
+
+- Busca local 2-opt ou 3-opt para melhorar rotas depois do cruzamento.
+- Comparacao entre Ordered Crossover, PMX e Edge Recombination.
+- Probabilidade de crossover configuravel.
+- Modelo de ilhas com migracao entre subpopulacoes.
+- Crowding ou Restricted Tournament Selection baseado em similaridade.
+- Limite de idade dos individuos.
+- Parada por uma distancia-alvo conhecida.
+- Multiplas execucoes com seeds diferentes e analise estatistica.
+
+Mutacao adaptativa nao faz parte do escopo atual.

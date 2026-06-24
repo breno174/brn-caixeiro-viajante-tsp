@@ -83,30 +83,45 @@ def plot_population_rounds(result: GeneticAlgorithmResult, output_path: Path) ->
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     rounds = [stats.population_round for stats in result.history]
+    parent_counts = [stats.parent_count for stats in result.history]
+    child_counts = [stats.child_count for stats in result.history]
     pre_cut_sizes = [stats.pre_cut_population_size for stats in result.history]
     population_sizes = [stats.population_size for stats in result.history]
 
-    plt.figure(figsize=(10, 5))
-    plt.step(
+    plt.figure(figsize=(10, 6))
+    plt.plot(
         rounds,
-        pre_cut_sizes,
-        where="post",
-        linewidth=2.0,
-        label="Individuos antes do corte",
-        color="#9467bd",
-    )
-    plt.step(
-        rounds,
-        population_sizes,
-        where="post",
-        linewidth=2.0,
-        label="Individuos depois do corte",
+        parent_counts,
+        linewidth=1.8,
+        label="Pais",
         color="#1f77b4",
     )
-    plt.fill_between(rounds, population_sizes, pre_cut_sizes, step="post", color="#9467bd", alpha=0.18)
+    plt.plot(
+        rounds,
+        child_counts,
+        linewidth=1.8,
+        label="Filhos gerados",
+        color="#2ca02c",
+    )
+    plt.plot(
+        rounds,
+        pre_cut_sizes,
+        linewidth=2.2,
+        label="Total antes do corte",
+        color="#9467bd",
+    )
+    plt.plot(
+        rounds,
+        population_sizes,
+        linewidth=2.2,
+        linestyle="--",
+        label="Total depois do corte",
+        color="#d62728",
+    )
+    plt.fill_between(rounds, population_sizes, pre_cut_sizes, color="#9467bd", alpha=0.15)
     plt.xlabel("Rodada / nova populacao")
     plt.ylabel("Total de individuos")
-    plt.title("Total de individuos por rodada gerada")
+    plt.title("Crescimento e corte da populacao por rodada")
     plt.legend()
     plt.grid(alpha=0.25)
     plt.tight_layout()
@@ -192,6 +207,62 @@ def plot_best_route(result: GeneticAlgorithmResult, output_path: Path) -> None:
     plt.close()
 
 
+def plot_best_route_sequence(result: GeneticAlgorithmResult, output_path: Path) -> None:
+    _configure_headless_matplotlib(output_path)
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    route_cities = [result.cities[index] for index in result.best_route]
+    figure, axis = plt.subplots(figsize=(10, 10))
+
+    for step, origin in enumerate(route_cities):
+        destination = route_cities[(step + 1) % len(route_cities)]
+        is_return = step == len(route_cities) - 1
+        axis.annotate(
+            "",
+            xy=(destination.x, destination.y),
+            xytext=(origin.x, origin.y),
+            arrowprops={
+                "arrowstyle": "->",
+                "color": "#d62728" if is_return else "#1f77b4",
+                "linewidth": 1.5,
+                "alpha": 0.8,
+                "shrinkA": 5,
+                "shrinkB": 5,
+            },
+        )
+
+    x_values = [city.x for city in route_cities]
+    y_values = [city.y for city in route_cities]
+    axis.scatter(x_values[1:], y_values[1:], s=42, color="#1f77b4", zorder=3)
+    axis.scatter([x_values[0]], [y_values[0]], s=90, color="#2ca02c", zorder=4)
+
+    for order, city in enumerate(route_cities, start=1):
+        axis.annotate(
+            f"{order} (ID {city.id})",
+            (city.x, city.y),
+            xytext=(4, 5),
+            textcoords="offset points",
+            fontsize=8,
+        )
+
+    axis.set_xlabel("X / Longitude")
+    axis.set_ylabel("Y / Latitude")
+    axis.set_title(f"Sequencia da melhor rota: {result.best_distance:.2f}")
+    axis.grid(alpha=0.25)
+    axis.legend(
+        handles=[
+            Line2D([0], [0], marker="o", color="none", markerfacecolor="#2ca02c", label="Inicio"),
+            Line2D([0], [0], color="#1f77b4", label="Passos da rota"),
+            Line2D([0], [0], color="#d62728", label="Retorno ao inicio"),
+        ]
+    )
+    figure.tight_layout()
+    figure.savefig(output_path, dpi=140)
+    plt.close(figure)
+
+
 def write_folium_route_map(result: GeneticAlgorithmResult, output_path: Path) -> Path:
     import folium
 
@@ -214,7 +285,7 @@ def write_folium_route_map(result: GeneticAlgorithmResult, output_path: Path) ->
     ).add_to(route_map)
 
     for order, city in enumerate(route_cities):
-        label = city.name or f"Cidade {city.id}"
+        label = city.display_name or f"Cidade {city.id}"
         folium.Marker(
             location=(city.y, city.x),
             tooltip=f"{order + 1}. {label}",
@@ -234,6 +305,7 @@ def write_plots(result: GeneticAlgorithmResult, output_dir: Path) -> list[Path]:
         output_dir / "diversity.png",
         output_dir / "stagnation.png",
         output_dir / "best_route.png",
+        output_dir / "best_route_sequence.png",
     ]
     plot_convergence(result, paths[0])
     plot_population_evolution(result, paths[1])
@@ -241,4 +313,5 @@ def write_plots(result: GeneticAlgorithmResult, output_dir: Path) -> list[Path]:
     plot_diversity(result, paths[3])
     plot_stagnation(result, paths[4])
     plot_best_route(result, paths[5])
+    plot_best_route_sequence(result, paths[6])
     return paths

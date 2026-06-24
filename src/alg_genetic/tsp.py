@@ -9,18 +9,12 @@ from alg_genetic.models import City
 Route = list[int]
 
 
-def generate_random_cities(count: int, rng: random.Random, max_coordinate: int = 100) -> list[City]:
+def sample_cities(cities: Sequence[City], count: int, rng: random.Random) -> list[City]:
     if count < 3:
         raise ValueError("O TSP precisa de pelo menos 3 cidades.")
-    return [
-        City(
-            id=city_id,
-            x=rng.uniform(0, max_coordinate),
-            y=rng.uniform(0, max_coordinate),
-            name=f"Cidade {city_id}",
-        )
-        for city_id in range(count)
-    ]
+    if count > len(cities):
+        raise ValueError("A quantidade solicitada excede as cidades disponiveis.")
+    return rng.sample(list(cities), count)
 
 
 def euclidean_distance(city_a: City, city_b: City) -> float:

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import random
+from collections import Counter
 from dataclasses import dataclass
+from math import floor
 from statistics import mean
 from typing import Sequence
 
@@ -19,8 +21,13 @@ class GenerationStats:
     diversity: float
     unique_routes: int
     stagnation_count: int
+    parent_count: int
+    couple_count: int
+    child_count: int
     population_size: int
     pre_cut_population_size: int
+    survivor_batches: int
+    protected_count: int
     cut_count: int
     population_round: int
 
@@ -34,8 +41,13 @@ class GenerationStats:
             "diversity": self.diversity,
             "unique_routes": self.unique_routes,
             "stagnation_count": self.stagnation_count,
+            "parent_count": self.parent_count,
+            "couple_count": self.couple_count,
+            "child_count": self.child_count,
             "population_size": self.population_size,
             "pre_cut_population_size": self.pre_cut_population_size,
+            "survivor_batches": self.survivor_batches,
+            "protected_count": self.protected_count,
             "cut_count": self.cut_count,
             "population_round": self.population_round,
         }
@@ -48,17 +60,6 @@ class GeneticAlgorithmResult:
     history: list[GenerationStats]
     config: GAConfig
     cities: list[City]
-
-
-def tournament_selection(
-    population: Sequence[Route],
-    distances_by_route: dict[tuple[int, ...], float],
-    tournament_size: int,
-    rng: random.Random,
-) -> Route:
-    competitors = rng.sample(list(population), tournament_size)
-    winner = min(competitors, key=lambda route: distances_by_route[tuple(route)])
-    return winner[:]
 
 
 def ordered_crossover(parent_a: Sequence[int], parent_b: Sequence[int], rng: random.Random) -> Route:
@@ -91,6 +92,26 @@ def _population_distances(population: Sequence[Route], distances: Sequence[Seque
     return {tuple(route): route_distance(route, distances) for route in population}
 
 
+def canonical_route(route: Sequence[int]) -> tuple[int, ...]:
+    if not route:
+        return ()
+
+    forward = tuple(route)
+    backward = tuple(reversed(route))
+    forward_start = forward.index(min(forward))
+    backward_start = backward.index(min(backward))
+    normalized_forward = forward[forward_start:] + forward[:forward_start]
+    normalized_backward = backward[backward_start:] + backward[:backward_start]
+    return min(normalized_forward, normalized_backward)
+
+
+def _route_edges(route: Sequence[int]) -> frozenset[frozenset[int]]:
+    return frozenset(
+        frozenset((route[index], route[(index + 1) % len(route)]))
+        for index in range(len(route))
+    )
+
+
 def route_diversity(population: Sequence[Route]) -> float:
     if len(population) < 2:
         return 0.0
@@ -99,14 +120,104 @@ def route_diversity(population: Sequence[Route]) -> float:
     if route_size == 0:
         return 0.0
 
-    total_distance = 0
-    pair_count = 0
-    for first_index, first_route in enumerate(population[:-1]):
-        for second_route in population[first_index + 1 :]:
-            total_distance += sum(first_city != second_city for first_city, second_city in zip(first_route, second_route))
-            pair_count += 1
+    edge_frequencies = Counter(
+        edge
+        for route in population
+        for edge in _route_edges(route)
+    )
+    pair_count = len(population) * (len(population) - 1) / 2
+    shared_edges = sum(frequency * (frequency - 1) / 2 for frequency in edge_frequencies.values())
+    return 1 - (shared_edges / (pair_count * route_size))
 
-    return total_distance / (pair_count * route_size)
+
+def create_children(
+    parent_a: Sequence[int],
+    parent_b: Sequence[int],
+    mutation_rate: float,
+    rng: random.Random,
+) -> tuple[Route, Route]:
+    child_a = ordered_crossover(parent_a, parent_b, rng)
+    child_b = ordered_crossover(parent_b, parent_a, rng)
+    return (
+        swap_mutation(child_a, mutation_rate, rng),
+        swap_mutation(child_b, mutation_rate, rng),
+    )
+
+
+def reproduce_population(
+    population: Sequence[Route],
+    mutation_rate: float,
+    rng: random.Random,
+) -> tuple[list[Route], int]:
+    parents = [route[:] for route in population]
+    rng.shuffle(parents)
+    children: list[Route] = []
+
+    for index in range(0, len(parents) - 1, 2):
+        children.extend(create_children(parents[index], parents[index + 1], mutation_rate, rng))
+
+    if len(parents) % 2:
+        last_parent = parents[-1]
+        partner = rng.choice(parents[:-1])
+        children.extend(create_children(last_parent, partner, mutation_rate, rng))
+
+    return [route[:] for route in population] + children, (len(parents) + 1) // 2
+
+
+def _balanced_batches(population: Sequence[Route], batch_count: int) -> list[list[Route]]:
+    return [
+        [route[:] for route in population[index::batch_count]]
+        for index in range(batch_count)
+    ]
+
+
+def _proportional_quotas(batch_sizes: Sequence[int], target_size: int) -> list[int]:
+    quotas = [1] * len(batch_sizes)
+    remaining = target_size - len(batch_sizes)
+    capacities = [batch_size - 1 for batch_size in batch_sizes]
+    total_capacity = sum(capacities)
+    if remaining == 0:
+        return quotas
+
+    raw_additions = [remaining * capacity / total_capacity for capacity in capacities]
+    additions = [floor(raw_addition) for raw_addition in raw_additions]
+    quotas = [quota + addition for quota, addition in zip(quotas, additions)]
+    remaining -= sum(additions)
+    remainder_order = sorted(
+        range(len(batch_sizes)),
+        key=lambda index: (raw_additions[index] - additions[index], capacities[index]),
+        reverse=True,
+    )
+
+    for index in remainder_order[:remaining]:
+        quotas[index] += 1
+
+    return quotas
+
+
+def batch_survivor_cut(
+    population: Sequence[Route],
+    distances: Sequence[Sequence[float]],
+    target_size: int,
+    batch_count: int,
+    rng: random.Random,
+) -> tuple[list[Route], int, int]:
+    if len(population) <= target_size:
+        return [route[:] for route in population], 0, 0
+
+    shuffled = [route[:] for route in population]
+    rng.shuffle(shuffled)
+    batches = _balanced_batches(shuffled, batch_count)
+    quotas = _proportional_quotas([len(batch) for batch in batches], target_size)
+    survivors: list[Route] = []
+
+    for batch, quota in zip(batches, quotas):
+        champion = min(batch, key=lambda route: route_distance(route, distances))
+        remaining = [route for route in batch if route is not champion]
+        survivors.append(champion[:])
+        survivors.extend(route[:] for route in rng.sample(remaining, quota - 1))
+
+    return survivors, len(population) - target_size, len(batches)
 
 
 def _generation_stats(
@@ -116,8 +227,13 @@ def _generation_stats(
     diversity: float,
     unique_routes: int,
     stagnation_count: int,
+    parent_count: int,
+    couple_count: int,
+    child_count: int,
     population_size: int,
     pre_cut_population_size: int,
+    survivor_batches: int,
+    protected_count: int,
     cut_count: int,
     population_round: int,
 ) -> GenerationStats:
@@ -130,23 +246,16 @@ def _generation_stats(
         diversity=diversity,
         unique_routes=unique_routes,
         stagnation_count=stagnation_count,
+        parent_count=parent_count,
+        couple_count=couple_count,
+        child_count=child_count,
         population_size=population_size,
         pre_cut_population_size=pre_cut_population_size,
+        survivor_batches=survivor_batches,
+        protected_count=protected_count,
         cut_count=cut_count,
         population_round=population_round,
     )
-
-
-def _population_limit(config: GAConfig) -> int:
-    return config.population_limit or config.population_size
-
-
-def _random_cut(population: Sequence[Route], target_size: int, rng: random.Random) -> tuple[list[Route], int]:
-    if len(population) <= target_size:
-        return [route[:] for route in population], 0
-
-    survivors = rng.sample(list(population), target_size)
-    return [route[:] for route in survivors], len(population) - target_size
 
 
 def run_genetic_algorithm(cities: Sequence[City], config: GAConfig) -> GeneticAlgorithmResult:
@@ -162,8 +271,13 @@ def run_genetic_algorithm(cities: Sequence[City], config: GAConfig) -> GeneticAl
     best_route = min(population, key=lambda route: distances_by_route[tuple(route)])[:]
     best_distance = distances_by_route[tuple(best_route)]
     history: list[GenerationStats] = []
-    effective_population_limit = _population_limit(config)
+    effective_population_limit = config.effective_population_limit
+    parent_count = len(population)
+    couple_count = 0
+    child_count = 0
     pre_cut_population_size = len(population)
+    batches_used = 0
+    protected_count = 0
     cut_count = 0
     stagnation_count = 0
 
@@ -185,10 +299,15 @@ def run_genetic_algorithm(cities: Sequence[City], config: GAConfig) -> GeneticAl
                 current_distances,
                 best_distance,
                 route_diversity(population),
-                len({tuple(route) for route in population}),
+                len({canonical_route(route) for route in population}),
                 stagnation_count,
+                parent_count,
+                couple_count,
+                child_count,
                 len(population),
                 pre_cut_population_size,
+                batches_used,
+                protected_count,
                 cut_count,
                 generation,
             )
@@ -199,18 +318,18 @@ def run_genetic_algorithm(cities: Sequence[City], config: GAConfig) -> GeneticAl
         if config.early_stop_rounds is not None and stagnation_count >= config.early_stop_rounds:
             break
 
-        ranked = sorted(population, key=lambda route: distances_by_route[tuple(route)])
-        next_population = [route[:] for route in ranked[: config.elite_size]]
-
-        while len(next_population) < effective_population_limit:
-            parent_a = tournament_selection(population, distances_by_route, config.tournament_size, rng)
-            parent_b = tournament_selection(population, distances_by_route, config.tournament_size, rng)
-            child = ordered_crossover(parent_a, parent_b, rng)
-            child = swap_mutation(child, config.mutation_rate, rng)
-            next_population.append(child)
-
-        pre_cut_population_size = len(next_population)
-        population, cut_count = _random_cut(next_population, config.population_size, rng)
+        parent_count = len(population)
+        candidates, couple_count = reproduce_population(population, config.mutation_rate, rng)
+        child_count = len(candidates) - parent_count
+        pre_cut_population_size = len(candidates)
+        population, cut_count, batches_used = batch_survivor_cut(
+            candidates,
+            distances,
+            effective_population_limit,
+            config.survivor_batches,
+            rng,
+        )
+        protected_count = batches_used
         distances_by_route = _population_distances(population, distances)
 
     return GeneticAlgorithmResult(
